@@ -194,7 +194,11 @@ fn generate_literal(lit: core.LiteralKind) -> String {
   }
 }
 
-fn function_type_cast(fun: String, args: List(String), return: String) -> String {
+fn function_type_cast(
+  fun: String,
+  args: List(String),
+  return: String,
+) -> String {
   "((" <> return <> " (*)(" <> string.join(args, ", ") <> "))" <> fun <> ")"
 }
 
