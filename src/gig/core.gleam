@@ -1,6 +1,7 @@
 import gig/gen_names.{get_id}
 import glance_typed as t
 import gleam/dict
+import gleam/io
 import gleam/result
 import gleam/string
 import glexer
@@ -113,6 +114,7 @@ pub fn lower_modules(modules: dict.Dict(String, t.Module)) {
 }
 
 fn lower_module(acc: Module, modules, module: t.Module) {
+  io.println("Lower " <> module.name)
   let c = Context(module: module.name, definition: "", modules:)
 
   // TODO detect what tuples are actually used
@@ -289,7 +291,10 @@ fn lower_body(c: Context, body: List(t.Statement)) {
           let message = lower_expression(c, t.Panic(typ, g.Span(0, 0), message))
           If(typ: body.typ, condition: expression, then: body, els: message)
         }
-        t.Use(..) -> todo
+        t.Use(..) -> {
+          let assert Ok(expr) = t.desugar_use(statement)
+          lower_expression(c, expr)
+        }
       }
     [statement, ..body] ->
       case statement {
@@ -330,7 +335,10 @@ fn lower_body(c: Context, body: List(t.Statement)) {
           let message = lower_expression(c, t.Panic(typ, g.Span(0, 0), message))
           If(typ: body.typ, condition: expression, then: body, els: message)
         }
-        t.Use(..) -> todo
+        t.Use(..) -> {
+          let assert Ok(expr) = t.desugar_use(statement)
+          lower_expression(c, expr)
+        }
       }
   }
 }
@@ -471,7 +479,7 @@ fn parse_bitstring_segment_expression(
 
 fn parse_bitstring_segment_pattern(
   value: t.Pattern,
-  options: List(t.BitStringSegmentOption(t.Pattern)),
+  options: List(t.BitStringSegmentOption(t.BitArraySize)),
 ) {
   let mode =
     list.find_map(options, fn(option) {
@@ -501,14 +509,7 @@ fn parse_bitstring_segment_pattern(
       case option {
         t.SizeOption(size) ->
           Ok(Sized(t.Int(t.int_type, g.Span(0, 0), int.to_string(size))))
-        t.SizeValueOption(pattern) ->
-          case pattern {
-            t.PatternInt(typ:, value:, ..) ->
-              Ok(Sized(t.Int(typ, g.Span(0, 0), value)))
-            t.PatternVariable(typ:, name:, ..) ->
-              Ok(Sized(t.LocalVariable(typ, g.Span(0, 0), name)))
-            _ -> Error(Nil)
-          }
+        t.SizeValueOption(pattern) -> Ok(Sized(map_bit_array_size(pattern)))
         _ -> Error(Nil)
       }
     })
@@ -561,6 +562,35 @@ fn parse_bitstring_segment_pattern(
   #(mode, size, unit, signed, endian)
 }
 
+fn map_bit_array_size(pattern: t.BitArraySize) -> t.Expression {
+  case pattern {
+    t.BitArraySizeInt(location:, value:) -> t.Int(t.int_type, location, value)
+    t.BitArraySizeVariable(location:, name:) ->
+      t.LocalVariable(t.int_type, location, name)
+    t.BitArraySizeBinaryOperator(location:, operator:, left:, right:) ->
+      t.BinaryOperator(
+        t.int_type,
+        location,
+        name: map_bit_array_size_binop(operator),
+        left: map_bit_array_size(left),
+        right: map_bit_array_size(right),
+      )
+    t.BitArraySizeBlock(location: _, inner:) -> map_bit_array_size(inner)
+  }
+}
+
+fn map_bit_array_size_binop(
+  operator: t.BitArraySizeOperator,
+) -> t.BinaryOperator {
+  case operator {
+    t.BitArraySizeAdd -> t.AddInt
+    t.BitArraySizeSubtract -> t.SubInt
+    t.BitArraySizeMultiply -> t.MultInt
+    t.BitArraySizeDivide -> t.DivInt
+    t.BitArraySizeRemainder -> t.RemainderInt
+  }
+}
+
 fn endian_expression(endian: Endianness) -> t.Expression {
   case endian {
     NativeEndian -> t.Int(t.int_type, g.Span(0, 0), "0")
@@ -570,7 +600,7 @@ fn endian_expression(endian: Endianness) -> t.Expression {
 }
 
 fn index_bit_array(
-  options: List(t.BitStringSegmentOption(t.Pattern)),
+  options: List(t.BitStringSegmentOption(t.BitArraySize)),
   subject: t.Expression,
   offset: t.Expression,
   expr: t.Pattern,
@@ -588,7 +618,7 @@ fn index_bit_array(
               t.BinaryOperator(
                 t.int_type,
                 g.Span(0, 0),
-                g.MultInt,
+                t.MultInt,
                 size,
                 t.Int(t.int_type, g.Span(0, 0), int.to_string(unit)),
               )
@@ -635,7 +665,7 @@ fn index_bit_array(
           t.BinaryOperator(
             t.int_type,
             g.Span(0, 0),
-            g.MultInt,
+            t.MultInt,
             size,
             t.Int(t.int_type, g.Span(0, 0), int.to_string(unit)),
           )
@@ -687,7 +717,7 @@ fn index_bit_array(
           t.BinaryOperator(
             t.int_type,
             g.Span(0, 0),
-            g.MultInt,
+            t.MultInt,
             size,
             t.Int(t.int_type, g.Span(0, 0), int.to_string(unit)),
           )
@@ -1079,7 +1109,7 @@ fn lower_pattern_bindings(
               index_bit_array(options, subject, offset, pattern)
 
             let offset =
-              t.BinaryOperator(t.int_type, g.Span(0, 0), g.AddInt, offset, size)
+              t.BinaryOperator(t.int_type, g.Span(0, 0), t.AddInt, offset, size)
             let new_binding = lower_pattern_bindings(pattern, inner_subject)
             #(offset, list.append(bindings, new_binding))
           },
@@ -1102,10 +1132,8 @@ fn lower_pattern_bindings(
               t.FieldAccess(
                 typ: pattern.typ,
                 location: g.Span(0, 0),
-                container: subject,
+                container: narrow_expression_type(subject, constructor),
                 label: "",
-                module: resolved_module,
-                constructor:,
                 index:,
               )
             lower_pattern_bindings(pattern, subject)
@@ -1115,6 +1143,96 @@ fn lower_pattern_bindings(
       })
       |> list.flatten
     }
+  }
+}
+
+fn narrow_expression_type(
+  subject: t.Expression,
+  variant: String,
+) -> t.Expression {
+  let typ = case subject.typ {
+    t.NamedType(module:, ..) -> {
+      t.NarrowedType(subject.typ, [t.VariantRef(module, variant)])
+    }
+    t.NarrowedType(typ: t.NamedType(module:, ..) as typ, variants: _) ->
+      t.NarrowedType(typ, [t.VariantRef(module, variant)])
+    typ -> panic as { "Can't specialize variant for: " <> string.inspect(typ) }
+  }
+  case subject {
+    t.Int(typ: _, location:, value:) -> t.Int(typ:, location:, value:)
+    t.Float(typ: _, location:, value:) -> t.Float(typ:, location:, value:)
+    t.String(typ: _, location:, value:) -> t.String(typ:, location:, value:)
+    t.LocalVariable(typ: _, location:, name:) ->
+      t.LocalVariable(typ:, location:, name:)
+    t.Function(typ: _, location:, module:, name:, labels:) ->
+      t.Function(typ:, location:, module:, name:, labels:)
+    t.Constant(typ: _, location:, module:, name:) ->
+      t.Constant(typ:, location:, module:, name:)
+    t.NegateInt(typ: _, location:, value:) ->
+      t.NegateInt(typ:, location:, value:)
+    t.NegateBool(typ: _, location:, value:) ->
+      t.NegateBool(typ:, location:, value:)
+    t.Block(typ: _, location:, statements:) ->
+      t.Block(typ:, location:, statements:)
+    t.Panic(typ: _, location:, message:) -> t.Panic(typ:, location:, message:)
+    t.Todo(typ: _, location:, message:) -> t.Todo(typ:, location:, message:)
+    t.Echo(typ: _, location:, expression:, message:) ->
+      t.Echo(typ:, location:, expression:, message:)
+    t.Tuple(typ: _, location:, elements:) -> t.Tuple(typ:, location:, elements:)
+    t.List(typ: _, location:, elements:, rest:) ->
+      t.List(typ:, location:, elements:, rest:)
+    t.Fn(typ: _, location:, parameters:, return_annotation:, body:) ->
+      t.Fn(typ:, location:, parameters:, return_annotation:, body:)
+    t.RecordUpdate(
+      typ: _,
+      location:,
+      module:,
+      constructor:,
+      record:,
+      fields:,
+      resolved_module:,
+      positional_fields:,
+    ) ->
+      t.RecordUpdate(
+        typ:,
+        location:,
+        module:,
+        constructor:,
+        record:,
+        fields:,
+        resolved_module:,
+        positional_fields:,
+      )
+    t.FieldAccess(typ: _, location:, container:, label:, index:) ->
+      t.FieldAccess(typ:, location:, container:, label:, index:)
+    t.Call(typ: _, location:, function:, arguments:, positional_arguments:) ->
+      t.Call(typ:, location:, function:, arguments:, positional_arguments:)
+    t.TupleIndex(typ: _, location:, tuple:, index:) ->
+      t.TupleIndex(typ:, location:, tuple:, index:)
+    t.FnCapture(
+      typ: _,
+      location:,
+      label:,
+      function:,
+      arguments_before:,
+      arguments_after:,
+    ) ->
+      t.FnCapture(
+        typ:,
+        location:,
+        label:,
+        function:,
+        arguments_before:,
+        arguments_after:,
+      )
+    t.BitString(typ: _, location:, segments:) ->
+      t.BitString(typ:, location:, segments:)
+    t.Case(typ: _, location:, subjects:, clauses:) ->
+      t.Case(typ:, location:, subjects:, clauses:)
+    t.BinaryOperator(typ: _, location:, name:, left:, right:) ->
+      t.BinaryOperator(typ:, location:, name:, left:, right:)
+    t.Pipe(typ: _, location:, left:, right:) ->
+      t.Pipe(typ:, location:, left:, right:)
   }
 }
 
@@ -1182,19 +1300,19 @@ fn lower_pattern_match(
     t.PatternInt(typ, _, value) -> {
       let value = t.Int(typ, g.Span(0, 0), value)
       let match =
-        t.BinaryOperator(t.bool_type, g.Span(0, 0), g.Eq, subject, value)
+        t.BinaryOperator(t.bool_type, g.Span(0, 0), t.Eq, subject, value)
       lower_expression(c, match)
     }
     t.PatternFloat(typ, _, value) -> {
       let value = t.Float(typ, g.Span(0, 0), value)
       let match =
-        t.BinaryOperator(t.bool_type, g.Span(0, 0), g.Eq, subject, value)
+        t.BinaryOperator(t.bool_type, g.Span(0, 0), t.Eq, subject, value)
       lower_expression(c, match)
     }
     t.PatternString(typ, _, value) -> {
       let value = t.String(typ, g.Span(0, 0), value)
       let match =
-        t.BinaryOperator(t.bool_type, g.Span(0, 0), g.Eq, subject, value)
+        t.BinaryOperator(t.bool_type, g.Span(0, 0), t.Eq, subject, value)
       lower_expression(c, match)
     }
     t.PatternDiscard(..) -> true_value
@@ -1284,7 +1402,7 @@ fn lower_pattern_match(
               index_bit_array(options, subject, offset, pattern)
 
             let offset =
-              t.BinaryOperator(t.int_type, g.Span(0, 0), g.AddInt, offset, size)
+              t.BinaryOperator(t.int_type, g.Span(0, 0), t.AddInt, offset, size)
 
             let seg_match = lower_pattern_match(c, pattern, inner_subject)
             let match = and_exp(seg_match, match)
@@ -1309,8 +1427,8 @@ fn lower_pattern_match(
         )
 
       let length_match_op = case match_to_end {
-        True -> g.GtEqInt
-        False -> g.Eq
+        True -> t.GtEqInt
+        False -> t.Eq
       }
 
       let length_match =
@@ -1350,10 +1468,8 @@ fn lower_pattern_match(
                     t.FieldAccess(
                       typ: pattern.typ,
                       location: g.Span(0, 0),
-                      container: subject,
+                      container: narrow_expression_type(subject, constructor),
                       label: "",
-                      module: resolved_module,
-                      constructor:,
                       index:,
                     )
                   let elem_match = lower_pattern_match(c, pattern, subject)
@@ -1524,10 +1640,8 @@ fn lower_expression(c: Context, exp: t.Expression) -> Exp {
                 t.FieldAccess(
                   typ:,
                   location: g.Span(0, 0),
-                  container: subject,
+                  container: narrow_expression_type(subject, constructor),
                   label: "",
-                  module: resolved_module,
-                  constructor:,
                   index:,
                 )
               lower_expression(c, access)
@@ -1542,17 +1656,24 @@ fn lower_expression(c: Context, exp: t.Expression) -> Exp {
       let body = Call(typ, Global(constructor_typ, constructor), fields)
       Let(body.typ, subject_name, record, body)
     }
-    t.FieldAccess(typ:, container:, module:, constructor:, index:, ..) -> {
+    t.FieldAccess(typ:, container:, index:, ..) -> {
+      let assert Ok(#(module, custom, constructor)) = case container.typ {
+        t.NamedType(module:, name:, ..) -> Ok(#(module, name, Error(Nil)))
+        t.NarrowedType(typ: t.NamedType(module:, name:, ..), variants:) -> {
+          Ok(#(module, name, list.first(variants)))
+        }
+        _ -> Error(Nil)
+      }
       let typ = map_type(typ)
       let container = lower_expression(c, container)
-      let assert NamedType(custom, _) = container.typ
       let assert Ok(mod) = dict.get(c.modules, module)
       let assert Ok(t.Definition(_, custom)) =
-        list.find(mod.custom_types, fn(c) {
-          get_id(mod.name, c.definition.name) == custom
-        })
-      let assert Ok(variant) =
-        list.find(custom.variants, fn(v) { v.name == constructor })
+        list.find(mod.custom_types, fn(c) { c.definition.name == custom })
+      let assert Ok(variant) = case constructor {
+        Ok(constructor) ->
+          list.find(custom.variants, fn(v) { v.name == constructor.name })
+        Error(_) -> list.first(custom.variants)
+      }
       let assert [field, ..] = list.drop(variant.fields, index)
       let field = case field {
         t.LabelledVariantField(label:, ..) -> label
@@ -1761,22 +1882,22 @@ fn lower_expression(c: Context, exp: t.Expression) -> Exp {
         Let(acc.typ, name, value, acc)
       })
     }
-    t.BinaryOperator(name: g.And, left:, right:, ..) -> {
+    t.BinaryOperator(name: t.And, left:, right:, ..) -> {
       let left = lower_expression(c, left)
       let right = lower_expression(c, right)
       and_exp(left, right)
     }
-    t.BinaryOperator(name: g.Or, left:, right:, ..) -> {
+    t.BinaryOperator(name: t.Or, left:, right:, ..) -> {
       let left = lower_expression(c, left)
       let right = lower_expression(c, right)
       or_exp(left, right)
     }
-    t.BinaryOperator(typ:, name: g.NotEq, left:, right:, ..) -> {
+    t.BinaryOperator(typ:, name: t.NotEq, left:, right:, ..) -> {
       let not_eq =
         t.NegateBool(
           typ,
           g.Span(0, 0),
-          t.BinaryOperator(typ, g.Span(0, 0), g.Eq, left, right),
+          t.BinaryOperator(typ, g.Span(0, 0), t.Eq, left, right),
         )
       lower_expression(c, not_eq)
     }
@@ -1785,29 +1906,28 @@ fn lower_expression(c: Context, exp: t.Expression) -> Exp {
       let left = lower_expression(c, left)
       let right = lower_expression(c, right)
       let function_name = case name {
-        g.And -> panic as "and_bool"
-        g.Or -> panic as "or_bool"
-        g.Eq -> "eq"
-        g.NotEq -> panic as "not_eq"
-        g.LtInt -> "lt_int"
-        g.LtEqInt -> "lte_int"
-        g.LtFloat -> "lt_float"
-        g.LtEqFloat -> "lte_float"
-        g.GtEqInt -> "gte_int"
-        g.GtInt -> "gt_int"
-        g.GtEqFloat -> "gte_float"
-        g.GtFloat -> "gt_float"
-        g.Pipe -> panic as "pipe"
-        g.AddInt -> "add_int"
-        g.AddFloat -> "add_float"
-        g.SubInt -> "sub_int"
-        g.SubFloat -> "sub_float"
-        g.MultInt -> "mul_int"
-        g.MultFloat -> "mul_float"
-        g.DivInt -> "div_int"
-        g.DivFloat -> "div_float"
-        g.RemainderInt -> "rem_int"
-        g.Concatenate -> "append_string"
+        t.And -> panic as "and_bool"
+        t.Or -> panic as "or_bool"
+        t.Eq -> "eq"
+        t.NotEq -> panic as "not_eq"
+        t.LtInt -> "lt_int"
+        t.LtEqInt -> "lte_int"
+        t.LtFloat -> "lt_float"
+        t.LtEqFloat -> "lte_float"
+        t.GtEqInt -> "gte_int"
+        t.GtInt -> "gt_int"
+        t.GtEqFloat -> "gte_float"
+        t.GtFloat -> "gt_float"
+        t.AddInt -> "add_int"
+        t.AddFloat -> "add_float"
+        t.SubInt -> "sub_int"
+        t.SubFloat -> "sub_float"
+        t.MultInt -> "mul_int"
+        t.MultFloat -> "mul_float"
+        t.DivInt -> "div_int"
+        t.DivFloat -> "div_float"
+        t.RemainderInt -> "rem_int"
+        t.Concatenate -> "append_string"
       }
       let function_type = FunctionType([left.typ, right.typ], typ)
       let function = Global(function_type, function_name)
@@ -1819,6 +1939,43 @@ fn lower_expression(c: Context, exp: t.Expression) -> Exp {
       let typ = map_type(typ)
       let print_typ = FunctionType([value.typ], value.typ)
       Call(typ, Global(print_typ, "echo_"), [value])
+    }
+    t.Pipe(typ:, location:, left:, right:) -> {
+      case right {
+        t.PipeIntoEcho(message:) ->
+          lower_expression(
+            c,
+            t.Echo(typ:, location:, expression: Some(left), message:),
+          )
+        t.PipeIntoFnCapture(
+          label:,
+          function:,
+          arguments_before:,
+          arguments_after:,
+          positional_arguments:,
+          piped_index:,
+        ) -> {
+          let argument = case label {
+            Some(label) -> t.LabelledField(left, label, g.Span(0, 0))
+            None -> t.UnlabelledField(left)
+          }
+          let #(pos_before, pos_after) =
+            list.split(positional_arguments, piped_index)
+          lower_expression(
+            c,
+            t.Call(
+              typ:,
+              location:,
+              function:,
+              arguments: list.append(arguments_before, [
+                argument,
+                ..arguments_after
+              ]),
+              positional_arguments: list.append(pos_before, [left, ..pos_after]),
+            ),
+          )
+        }
+      }
     }
   }
 }
@@ -1921,6 +2078,7 @@ fn map_type(typ: t.Type) {
     t.VariableType(ref) -> {
       Unbound(ref)
     }
+    t.NarrowedType(typ:, variants:) -> map_type(typ)
   }
 }
 

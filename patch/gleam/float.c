@@ -35,7 +35,7 @@ String gleam_float_to_string(Float a0) {
 Result_Float_Nil gleam_float_parse(String a0) {
   char *temp = malloc(a0.byte_length + 1);
   if (!temp) {
-    Result_Float_Nil result = {.tag = Error_Float_Nil_TAG,
+    Result_Float_Nil result = {.tag = E_Error,
                                .val = {.Error = NULL}};
     return result;
   }
@@ -48,12 +48,12 @@ Result_Float_Nil gleam_float_parse(String a0) {
 
   if (end == temp) {
     // Parsing failed
-    Result_Float_Nil result = {.tag = Error_Float_Nil_TAG,
+    Result_Float_Nil result = {.tag = E_Error,
                                .val = {.Error = NULL}};
     return result;
   }
 
-  Result_Float_Nil result = {.tag = Ok_Float_Nil_TAG};
+  Result_Float_Nil result = {.tag = E_Ok};
   struct Ok_Float_Nil *ok = malloc(sizeof(struct Ok_Float_Nil));
   ok->value = val;
   result.val.Ok = ok;
