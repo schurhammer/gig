@@ -29,6 +29,7 @@ fn g(n) {
   case n {
     [1, 2, 0 as x, ..rest] -> echo 1
     [1, 2, ..rest] -> echo 2
+    _ -> echo 3
   }
 }
 
