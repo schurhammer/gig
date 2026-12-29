@@ -17,7 +17,7 @@ jobs:
         uses: erlef/setup-beam@v1
         with:
           otp-version: "28"
-          gleam-version: "1.15.2"
+          gleam-version: "1.19.2"
           rebar3-version: "3"
 
       - name: Install libgc Dependencies
@@ -26,7 +26,7 @@ jobs:
           sudo apt-get install -y libgc-dev
 
       - name: Check Code Formatting
-        run: gleam format --check src test
+        run: gleam format --check src test dev
 
       - name: Download Project Dependencies
         run: gleam deps download

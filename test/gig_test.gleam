@@ -1,112 +1,20 @@
 import gig/compiler
-import startest/assertion_error
+import gleeunit
 
-import gleam/list
-import gleam/string
-
-import shellout
-import simplifile
-import startest.{describe, it}
-
-const compile_options = compiler.CompileOptions(
-  compiler: "clang",
-  gc: True,
-  release: True,
-  debug: False,
-  c_only: False,
-  headers: False,
-)
+const compile_options =
+  compiler.CompileOptions(
+    compiler: "clang",
+    gc: True,
+    release: True,
+    debug: False,
+    c_only: False,
+    headers: False,
+  )
 
 pub fn main() {
   // self-compile
   compiler.compile("src/gig", compile_options)
 
   // run the tests
-  startest.run(startest.default_config())
-}
-
-pub fn expect_equal_string(actual: String, expected: String) -> Nil {
-  let diff =
-    shellout.command(
-      run: "bash",
-      with: [
-        "-c",
-        "diff -u --color=always --label Actual --label Expected <(printf '%s' \"$A\") <(printf '%s' \"$B\")",
-      ],
-      in: ".",
-      opt: [shellout.SetEnvironment([#("A", actual), #("B", expected)])],
-    )
-
-  case diff {
-    Ok(_) -> Nil
-    Error(#(_, diff)) ->
-      assertion_error.AssertionError(diff, "", "")
-      |> assertion_error.raise
-  }
-}
-
-pub fn all_samples_tests() {
-  let assert Ok(files) = simplifile.get_files("samples")
-
-  // remove old binaries so they don't interfere
-  files
-  |> list.filter(fn(file) { !string.ends_with(file, ".gleam") })
-  |> list.map(fn(file) { simplifile.delete(file) })
-
-  let tests =
-    files
-    |> list.filter(fn(file) { string.ends_with(file, ".gleam") })
-    |> list.filter(fn(file) { !string.ends_with(file, ".patch.gleam") })
-    |> list.sort(string.compare)
-    |> list.map(fn(file) { sample_test(file) })
-  describe("samples", tests)
-}
-
-fn expected_output(file: String) {
-  let assert Ok(content) = simplifile.read(file)
-
-  string.split(content, "\n")
-  |> list.filter_map(fn(x) {
-    case string.starts_with(x, "//// ") {
-      True -> Ok(string.drop_start(x, 5))
-      False -> Error(Nil)
-    }
-  })
-  |> string.join("\n")
-}
-
-fn sample_test(file) {
-  describe(string.replace(file, "./test/samples/", ""), [
-    it("native compiled", fn() {
-      let assert Ok(_) =
-        shellout.command("src/gig.exe", ["--gc", "--release", file], ".", [])
-
-      let binary = string.replace(file, ".gleam", ".exe")
-      let expected_output = expected_output(file)
-      let assert Ok(output) = shellout.command(binary, [], ".", [])
-
-      expect_equal_string(string.trim(output), string.trim(expected_output))
-    }),
-    it("erlang compiled", fn() {
-      let binary = compiler.compile(file, compile_options)
-      let expected_output = expected_output(file)
-      let assert Ok(output) = shellout.command(binary, [], ".", [])
-
-      expect_equal_string(string.trim(output), string.trim(expected_output))
-    }),
-    it("native/erlang diff", fn() {
-      // compile using native binary
-      let args = ["--gc", "--release", "-c", file]
-      let assert Ok(_) = shellout.command("src/gig.exe", args, ".", [])
-      let c_file = string.replace(file, ".gleam", ".c")
-      let assert Ok(self_compiled_c) = simplifile.read(c_file)
-
-      // compile using erlang runtime
-      let options = compiler.CompileOptions(..compile_options, c_only: True)
-      compiler.compile(file, options)
-      let assert Ok(erlang_compiled_c) = simplifile.read(c_file)
-
-      expect_equal_string(self_compiled_c, erlang_compiled_c)
-    }),
-  ])
+  gleeunit.main()
 }

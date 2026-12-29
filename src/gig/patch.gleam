@@ -121,8 +121,7 @@ fn merge(
     list.filter(a, fn(a) {
       !list.any({ a.1 }.attributes, fn(attr) {
         case attr {
-          glance.Attribute("target", [glance.Variable(_, c)]) if c != "c" ->
-            True
+          glance.Attribute("target", [glance.Variable(_, c)]) if c != "c" -> True
           _ -> False
         }
       })

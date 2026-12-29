@@ -69,7 +69,10 @@ pub fn mf(exp: closure.Exp) -> Computation {
   result
 }
 
-fn unwrap_value(c: Context, exp: closure.Exp) -> Result(#(Context, Value), Nil) {
+fn unwrap_value(
+  c: Context,
+  exp: closure.Exp,
+) -> Result(#(Context, Value), Nil) {
   case exp {
     closure.Literal(typ:, val:) -> Ok(#(c, Literal(typ:, value: val)))
     closure.Var(typ:, var:) -> Ok(#(c, Var(typ:, name: var)))
