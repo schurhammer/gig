@@ -9,10 +9,11 @@ fn unsafe_to_string(a: BitArray) -> String {
 @external(c, "", "gleam_bit_array_from_string")
 pub fn from_string(x: String) -> BitArray
 
-fn is_utf8_loop(bits: BitArray) -> Bool {
+@target(c)
+fn is_utf8_implementation(bits: BitArray) -> Bool {
   case bits {
     <<>> -> True
-    <<_:utf8_codepoint, rest:bytes>> -> is_utf8_loop(rest)
+    <<_:utf8_codepoint, rest:bytes>> -> is_utf8_implementation(rest)
     _ -> False
   }
 }
