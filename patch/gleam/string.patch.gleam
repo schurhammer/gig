@@ -90,3 +90,14 @@ fn to_utf_codepoints_loop(
 ) -> List(UtfCodepoint) {
   panic as "should not be used"
 }
+
+fn do_split(
+  string: String,
+  substring: String,
+  direction: SplitDirection,
+) -> List(String) {
+  string
+  |> string_tree.from_string
+  |> string_tree.split(on: substring)
+  |> list.map(with: string_tree.to_string)
+}
